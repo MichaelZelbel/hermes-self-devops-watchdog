@@ -15,9 +15,9 @@ lines differed, and `kit-bootstrap` exists to end that.
 `floor/PIN` names a commit and the SHA-256 of each file at that commit:
 
 ```text
-COMMIT=d4166c20e7ee404b48cf8b72e5832999b79ae1ee
-SHA256=81d343cf1f081611595fe1caad5407a1be2a22799a1077cf8ecabfc31e7361a4
-STALE_SHA256=e38f18fbd1a49cccc414b87094c8055f38a39d727c3203ddb0d6b9a59ee0d50a
+COMMIT=3b2a77278b7e2b2896c90ec31f3cf4072d088a6a
+SHA256=a7c5fbf884efe403239587e877b8d1403dc3f0280adc0148be70b8ea6458a832
+STALE_SHA256=26e49c92f63162a7ac094e3f6e5018eee6ddef16f048b1beda0cefe101293cc1
 ```
 
 `floor/fetch-floor.sh` downloads both files at exactly that commit and refuses them unless both hashes
@@ -77,6 +77,12 @@ alive, restart once if dead". Staleness has its own cron line, its own state, it
 and its own lock, so a bug in one cannot turn into restarts by the other. Both are pinned at one commit
 and verified together, so the two never come from different versions.
 
-Pinned since v1.0.14 at upstream `v1.2.1` (`d4166c2`), a security fix. Run as root, `stale-check.sh`
+Pinned since v1.0.16 at upstream `v1.3.0` (`3b2a772`). `quick-check.sh` no longer restarts a healthy
+gateway that talks to Discord, Slack or WhatsApp, or to Telegram through a webhook: its connection and
+handshake probes only run for Telegram long polling, the one case they were measured on. Both scripts
+now honour a pause file (`/var/lib/hermes-watchdog/paused`, ignored after a day) so a gateway stopped
+for maintenance stays stopped.
+
+Before that, pinned since v1.0.14 at upstream `v1.2.1` (`d4166c2`), a security fix. Run as root, `stale-check.sh`
 wrote its drain marker and asked the `hermes` CLI as root, inside files the Hermes user controls. A
 symlink or a program that user planted could give it root. Both now run as the Hermes user.
