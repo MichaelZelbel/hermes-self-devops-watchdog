@@ -64,7 +64,8 @@ log() { printf '%s | %s\n' "$(ts)" "$*" >> "$LOG_FILE"; }
 # Redact anything that looks like a bearer token or key before it can reach a
 # log or an alert. The probe's output is model text; it should never carry a
 # secret, and this makes sure a surprising error message cannot either.
-redact() { sed -E 's/(sk-|eyJ|ghp_|xox[a-z]-)[A-Za-z0-9._-]{8,}/\1[redacted]/g'; }
+# Token shapes (added 2026-12-09; the old list caught only sk-, eyJ, ghp_, xox?-): sk-/eyJ/GitHub (ghp_ gho_ ghu_ ghs_ ghr_ github_pat_)/GitLab glpat-/Slack xox?- xapp-, AWS AKIA keys, Telegram bot tokens (<digits>:<30+ chars>, which sit inside https://api.telegram.org/bot<token>/ URLs that httpx logs at INFO) and Discord bot tokens (three dot-separated parts). The same line is in notify.sh, selftest.sh and run-prompt.sh on purpose, so the install layout stays one file each; tests/test-notify.sh checks they are identical.
+redact() { sed -E 's/((sk-|eyJ|gh[opusr]_|github_pat_|glpat-|xapp-|xox[a-z]-)[A-Za-z0-9._-]{8,}|AKIA[0-9A-Z]{16}|[0-9]{6,12}:[A-Za-z0-9_-]{30,}|[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,})/[redacted]/g'; }
 
 alert() {
   # Rate-limited: one alert when it goes down, then one every ALERT_EVERY.
@@ -86,7 +87,11 @@ recovered() {
   if [ -f "$STATE_DIR/selftest.down-since" ]; then
     rm -f "$STATE_DIR/selftest.down-since" "$STATE_DIR/selftest.last-alert"
     log "healer answered again; clearing the down marker"
-    [ -x "$NOTIFY" ] && printf '%s\n' "Hermes DevOps: repaired. Self-check: the healer answers again." | "$NOTIFY" >> "$LOG_FILE" 2>&1
+    # The all-clear is sent, not kept quiet (2026-12-09): the person was paged when it
+    # went down, and word-derived status used to class this line "recovered on its own",
+    # which is sent nowhere, so they never learned it came back.
+    [ -x "$NOTIFY" ] && printf '%s\n' "Hermes DevOps: repaired. Self-check: the healer answers again." \
+      | NOTIFY_STATUS="self-repair is back up" NOTIFY_ACT="Nothing to do; this closes the earlier alert." "$NOTIFY" >> "$LOG_FILE" 2>&1
   fi
 }
 

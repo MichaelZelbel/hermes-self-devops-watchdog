@@ -86,5 +86,78 @@ grep -q -- "--lane bot" "$HN_ARGS" && grep -q -- "--act Tell Mission Control to 
 NOTIFY_SUDO="" NOTIFY_DEDUP_SECONDS=0 NOTIFY_STATUS="still down, needs you" NOTIFY_ACT="Approve the rollback." godspeed "the gateway stayed down" >/dev/null
 grep -q -- "--act Approve the rollback." "$HN_ARGS" && ok "18 NOTIFY_ACT says it in the caller's words" || bad "18 NOTIFY_ACT ignored" "$(cat "$HN_ARGS" 2>/dev/null)"
 
+# --- statuses derived from words (2026-12-09) ---------------------------------
+# status_of <message>: the status notify.sh derives, read from its log line. Dedup off.
+status_of() {
+  : > "$W/s.log"
+  GODSPEED_NOTIFY="$W/no-godspeed-notify-here" STATE_DIR="$W/sstate" NOTIFY_DEDUP_SECONDS=0 HERMES_BIN="$W/bin/hermes" SEND_HOME="$W/home" LOG_FILE="$W/s.log" bash "$HERE/templates/notify.sh" "$1" >/dev/null 2>&1
+  sed -E 's/^[^|]*\| (sent to [a-z]+ \(|kept quiet \()([^)]*)\).*/\2/' "$W/s.log" | tail -1
+}
+expect_status() { # expect_status <label> <status> <message>
+  local got; got="$(status_of "$3")"
+  [ "$got" = "$2" ] && ok "$1" || bad "$1" "wanted '$2', got '$got' for: $3"
+}
+expect_status "19 a plain repair report is quiet" "recovered on its own" "Hermes DevOps: repaired. Self-check: healer answered."
+expect_status "20 'not recovered' is not quiet" "needs a person" "gateway restart did not help, not recovered"
+expect_status "21 'could not be repaired' is not quiet" "needs a person" "The gateway could not be repaired by the floor"
+expect_status "22 'unresolved' is not quiet" "needs a person" "Disk pressure is unresolved after cleanup"
+expect_status "23 'unable to' is not quiet" "needs a person" "Hermes DevOps: repaired the service but unable to verify the model"
+expect_status "24 \"couldn't\" and 'cannot' are not quiet" "needs a person" "I couldn't get it back, cannot repaired"
+expect_status "25 'still failing' is not quiet" "needs a person" "update repaired, but the cron job is still failing"
+expect_status "26 'did not recover' is not quiet" "needs a person" "the gateway was repaired on paper but did not recover"
+expect_status "27 'still down' in lower case is urgent" "still down, needs you" "the gateway is still down after two restarts"
+expect_status "28 'stays down' is urgent" "still down, needs you" "it stays down whatever I do"
+expect_status "29 'stayed down' is urgent" "still down, needs you" "the gateway stayed down"
+expect_status "30 'still unreachable' is urgent" "still down, needs you" "the host is still unreachable"
+expect_status "31 'is down' in lower case is urgent" "still down, needs you" "the Telegram connection is down"
+expect_status "32 upper-case DOWN is still urgent" "still down, needs you" "gateway DOWN"
+expect_status "33 SELF-HEALING IS DOWN keeps its own status" "self-repair is down, needs you" "SELF-HEALING IS DOWN: no hermes"
+for w in "the shutdown finished fine" "download of the update done" "countdown to the next window" "a breakdown of the disk use"; do
+  g="$(status_of "$w")"; [ "$g" != "still down, needs you" ] && ok "34 bare lower-case down in '$w' does not page" || bad "34 '$w' paged"
+done
+for w in "the model is downloading the update" "the cache is downgraded now"; do
+  g="$(status_of "$w")"; [ "$g" != "still down, needs you" ] && ok "34b 'is down' inside a longer word does not page: '$w'" || bad "34b '$w' paged"
+done
+expect_status "34c 'is down.' with punctuation is urgent" "still down, needs you" "the gateway is down."
+expect_status "34d a daily summary with a failure is not kept quiet" "needs a person" "Daily summary: 4 restarts; the cron job is still failing"
+[ "$(NOTIFY_STATUS="repaired automatically" status_of "not recovered, could not repair, still down")" = "repaired automatically" ] \
+  && ok "35 a caller's NOTIFY_STATUS beats all of it" || bad "35 NOTIFY_STATUS was overridden"
+[ "$(NOTIFY_STATUS="self-repair is back up" status_of "Hermes DevOps: repaired. Self-check: the healer answers again.")" = "self-repair is back up" ] \
+  && ok "36 'self-repair is back up' is delivered (it is in the default urgent list)" || bad "36 the all-clear was not sent"
+
+# --- duplicate suppression keys on the whole message (2026-12-09) -------------
+# runD: dedup ON, shared state, so a repeat inside the window is really suppressed.
+runD() { rm -f "$W/args"; GODSPEED_NOTIFY="$W/no-godspeed-notify-here" STATE_DIR="$W/dstate" NOTIFY_DEDUP_SECONDS=3600 HERMES_BIN="$W/bin/hermes" SEND_HOME="$W/home" LOG_FILE="$W/d.log" bash "$HERE/templates/notify.sh" "$1" >/dev/null 2>&1; [ -f "$W/args" ] && echo sent || echo dropped; }
+rm -rf "$W/dstate"
+[ "$(runD "Hermes DevOps: needs the operator
+Disk /var is 91% full at 04:17:22, pid 2231")" = "sent" ] && ok "37 the first card-class alert is sent" || bad "37 first alert dropped"
+[ "$(runD "Hermes DevOps: needs the operator
+The certificate for the dashboard expires soon")" = "sent" ] \
+  && ok "38 a DIFFERENT alert with the same first line is also sent" || bad "38 a different alert was dropped as a duplicate"
+[ "$(runD "Hermes DevOps: needs the operator
+Disk /var is 91% full at 04:17:22, pid 2231")" = "dropped" ] && ok "39 the identical alert is suppressed" || bad "39 an exact repeat was sent"
+[ "$(runD "Hermes DevOps: needs the operator
+Disk /var is 94% full at 05:20:41, pid 2290")" = "dropped" ] \
+  && ok "40 the same alert with only other numbers (time, percent, pid) is suppressed" || bad "40 changing numbers defeated dedup"
+
+# --- secret masking: every token shape, identical in all three files (2026-12-09) ---
+grab() { grep -m1 -F "redact() { sed -E" "$HERE/templates/$1"; }
+[ -n "$(grab notify.sh)" ] && [ "$(grab notify.sh)" = "$(grab selftest.sh)" ] && [ "$(grab notify.sh)" = "$(grab run-prompt.sh)" ] \
+  && ok "41 the redaction expression is byte-identical in notify.sh, selftest.sh and run-prompt.sh" || bad "41 the three redaction expressions differ"
+eval "$(grab notify.sh)"
+tg="123456789:AAH-abcdefghijklmnopqrstuvwxyz_0123456"
+# assembled from parts so GitHub push protection does not mistake the fixture for a real token
+dc="$(printf '%s.%s.%s' MTA1MjM0NTY3ODkwMTIzNDU2 GabcDe abcdefghijklmnopqrstuvwxyz0123456789)"
+for t in "sk-abcdefghijklmnop" "eyJhbGciOiJSUzI1NiJ9.payloadpayload" "ghp_abcdefghijklmnopqrst" "gho_abcdefghijklmnopqrst" "ghu_abcdefghijklmnopqrst" \
+         "ghs_abcdefghijklmnopqrst" "ghr_abcdefghijklmnopqrst" "github_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz" "glpat-abcdefghijklmnopqrst" \
+         "xoxb-1234567890-abcdefghij" "xapp-1-A0123456789-abcdefghij" "AKIAIOSFODNN7EXAMPLE" "$tg" "$dc" "https://api.telegram.org/bot$tg/getUpdates"; do
+  o="$(printf 'x %s y\n' "$t" | redact)"
+  case "$o" in *"[redacted]"*) ;; *) bad "42 not redacted: $t" "$o"; continue ;; esac
+  # nothing of the secret part may survive
+  case "$o" in *abcdefghijkl*|*AAH-abc*|*IOSFODNN7*|*payloadpayload*|*GabcDe*) bad "42 part of the token survived: $t" "$o" ;; *) ok "42 redacted: ${t%%[:_.-]*}..." ;; esac
+done
+[ "$(printf 'at 12:34 session 20260902_abcdef code a.b.c ratio 3:1 id 1234567:short' | redact)" = 'at 12:34 session 20260902_abcdef code a.b.c ratio 3:1 id 1234567:short' ] \
+  && ok "43 ordinary text (times, session ids, ratios) is left alone" || bad "43 ordinary text was redacted" "$(printf 'at 12:34 session 20260902_abcdef' | redact)"
+
 printf '\n  %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

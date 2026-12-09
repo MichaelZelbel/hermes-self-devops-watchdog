@@ -12,8 +12,15 @@ Every message carries a status, set by the caller (`NOTIFY_STATUS`) or derived f
 | class  | statuses                                                        | what happens                                                                 |
 |--------|-----------------------------------------------------------------|------------------------------------------------------------------------------|
 | quiet  | recovered on its own, repaired automatically, for the record    | logged; recorded on Mission Control's ledger where one exists; sent nowhere          |
-| card   | needs a person, warning not broken yet, alert                   | on a mission control host: one card on the attention ledger, one per topic per day; elsewhere: sent, the same first line at most once per `NOTIFY_DEDUP_SECONDS` (default a day) |
-| urgent | still down needs you, self-repair is down needs you             | sent now, every time                                                         |
+| card   | needs a person, warning not broken yet, alert                   | on a mission control host: one card on the attention ledger, one per topic per day; elsewhere: sent, the same message at most once per `NOTIFY_DEDUP_SECONDS` (default a day; digits are ignored, so a changing timestamp or count does not make a message look new) |
+| urgent | still down needs you, self-repair is down needs you, self-repair is back up | sent now, every time (the last one is the all-clear after a self-repair-is-down page, sent once per outage) |
+
+A message that says something failed ("not recovered", "could not be repaired", "unresolved",
+"unable to", "still failing") is never classed quiet, even if it also contains a word like
+"repaired": it becomes "needs a person". The lower-case phrases "still down", "stays down",
+"stayed down", "still unreachable" and "is down" are urgent, the same as upper-case DOWN. A bare
+lower-case "down" is not (shutdown, download). A caller that sets `NOTIFY_STATUS` overrides all of
+this.
 
 Why: on the kit's own first host, every self-repaired restart produced a message, the operator
 escalated the same recurring fault several times a day, and the human counted a hundred messages in a
@@ -52,7 +59,9 @@ The target defaults to `telegram` (the platform's home channel). `ALERT_TARGET=d
 ## Rate limiting
 
 The self-check alerts once when the healer goes down and then once every six hours while it stays
-down (`ALERT_EVERY`), and once when it recovers. The floor sends nothing itself; its restarts are
+down (`ALERT_EVERY`), and once when it recovers. The recovery message is sent as the urgent status
+"self-repair is back up", so it reaches the person who was paged; before 2026-12-09 it was kept quiet
+and they never learned the outage had ended. It is only sent when a down alert came first. The floor sends nothing itself; its restarts are
 findings for the hourly operator run to explain.
 
 ## When delivery itself fails

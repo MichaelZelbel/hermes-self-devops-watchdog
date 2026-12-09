@@ -3,8 +3,9 @@
 # itself when the network is away. Bash only. Safe on any machine.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
+[ -n "$(ls "$HERE"/test-*.sh 2>/dev/null)" ] || { echo "run-all: no test-*.sh found"; exit 1; }
 rc=0
-for t in test-floor-pin.sh test-selftest.sh test-notify.sh test-run-prompt.sh test-operator-is-hermes.sh test-agent-cage.sh; do
+for t in $(cd "$HERE" && ls test-*.sh 2>/dev/null || true); do
   echo "== $t"
   bash "$HERE/$t" || rc=1
 done

@@ -65,7 +65,8 @@ FLOOR_LOG="${FLOOR_LOG:-$STATE_DIR/floor.log}"
 FLOOR_STATE="${FLOOR_STATE-$STATE_DIR/watchdog.log}"
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-redact() { sed -E 's/(sk-|eyJ|ghp_|xox[a-z]-)[A-Za-z0-9._-]{8,}/\1[redacted]/g'; }
+# Token shapes (added 2026-12-09; the old list caught only sk-, eyJ, ghp_, xox?-): sk-/eyJ/GitHub (ghp_ gho_ ghu_ ghs_ ghr_ github_pat_)/GitLab glpat-/Slack xox?- xapp-, AWS AKIA keys, Telegram bot tokens (<digits>:<30+ chars>, which sit inside https://api.telegram.org/bot<token>/ URLs that httpx logs at INFO) and Discord bot tokens (three dot-separated parts). The same line is in notify.sh, selftest.sh and run-prompt.sh on purpose, so the install layout stays one file each; tests/test-notify.sh checks they are identical.
+redact() { sed -E 's/((sk-|eyJ|gh[opusr]_|github_pat_|glpat-|xapp-|xox[a-z]-)[A-Za-z0-9._-]{8,}|AKIA[0-9A-Z]{16}|[0-9]{6,12}:[A-Za-z0-9_-]{30,}|[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,})/[redacted]/g'; }
 
 # --- Paths are stated, not assumed (added 2026-09-03 after a live miss) ------
 # The prompts named `hermes-devops-runbook.md` and `templates/notify.sh` by

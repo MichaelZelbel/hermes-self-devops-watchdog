@@ -21,6 +21,7 @@ export NOTIFY_LOG="$W/alerts.txt"
 # one-shot does when it reached no model at all.
 cat > "$W/bin/hermes" <<'EOF'
 #!/usr/bin/env bash
+[ "${1:-}" = "send" ] && { cat > "$SENT_BODY"; echo sent; exit 0; }
 case "${STUB_MODE:-ok}" in
   ok)      echo "session_id: 20260902_abcdef"; echo "ok" ;;
   ratelim) echo "API call failed after 3 retries: HTTP 429: Rate limit reached for this account." ;;
@@ -93,6 +94,24 @@ EOF
 chmod +x "$W/bin/prefix.sh"; export PREFIX_LOG="$W/prefix.log"; : > "$PREFIX_LOG"
 rc=$(STUB_MODE=ok OPERATOR_CMD="$W/bin/prefix.sh" HERMES_BIN="$W/bin/hermes" WATCHDOG_HOME="$W/does-not-exist-for-root" PROBE_TIMEOUT=2 LOG_FILE="$W/log/s.log" STATE_DIR="$W/state" NOTIFY="$W/bin/notify.sh" bash "$HERE/templates/selftest.sh" >/dev/null 2>&1; echo $?)
 [ "$rc" = "0" ] && grep -q "prefix-used .*hermes -z" "$PREFIX_LOG" && ok "16 OPERATOR_CMD runs the one-shot through the prefix, and a profile dir unreadable to root is not a failure" || bad "16 OPERATOR_CMD not honoured" "rc=$rc $(cat "$PREFIX_LOG")"
+
+# 17. The all-clear really arrives (2026-12-09). Until then recovered() handed the line to
+# notify.sh, which derived "recovered on its own" = quiet = sent nowhere, so the person
+# paged for the outage never heard it ended. Here the REAL notify.sh runs, with the stub
+# hermes answering `hermes send`, and the test looks at what reached it.
+export SENT_BODY="$W/sent-body"
+real() { # $1 mode: selftest.sh -> the real notify.sh -> stub `hermes send`
+  STUB_MODE="$1" HERMES_BIN="$W/bin/hermes" WATCHDOG_HOME="$W/wd" PROBE_TIMEOUT=2 LOG_FILE="$W/log/selftest.log" STATE_DIR="$W/state" \
+  NOTIFY="$HERE/templates/notify.sh" ALERT_EVERY=3600 GODSPEED_NOTIFY="$W/none" SEND_HOME="$W/home" \
+  bash "$HERE/templates/selftest.sh" >/dev/null 2>&1; echo $?
+}
+rm -f "$SENT_BODY" "$W/state/selftest.down-since" "$W/state/selftest.last-alert"
+[ "$(real ratelim)" = "20" ] && grep -q "SELF-HEALING IS DOWN" "$SENT_BODY" && ok "17 through the real notify.sh the DOWN page reaches hermes send" || bad "17 the down page was not delivered" "$(cat "$SENT_BODY" 2>/dev/null)"
+rm -f "$SENT_BODY"
+[ "$(real ok)" = "0" ] && grep -q "the healer answers again" "$SENT_BODY" && ok "18 and the all-clear after it is delivered too, not kept quiet" || bad "18 the all-clear never reached hermes send" "$(cat "$SENT_BODY" 2>/dev/null)"
+rm -f "$SENT_BODY"
+real ok >/dev/null
+[ ! -f "$SENT_BODY" ] && ok "19 a healthy probe with no earlier outage sends no all-clear" || bad "19 an all-clear without a down marker"
 
 printf '\n  %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

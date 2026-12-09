@@ -19,9 +19,11 @@
 #           -> something a human should see, but not tonight. On a mission control host it
 #              becomes one card on the attention ledger (shown at most once a
 #              day, deduplicated per topic); elsewhere it is sent, once per
-#              NOTIFY_DEDUP_SECONDS for the same first line.
-#   urgent  still down, needs you / self-repair is down, needs you
-#           -> sent now, always.
+#              NOTIFY_DEDUP_SECONDS for the same (number-blind) message.
+#   urgent  still down, needs you / self-repair is down, needs you / self-repair is back up
+#           -> sent now, always. "self-repair is back up" is the all-clear after a
+#              "self-repair is down" page (added 2026-12-09): the person was paged when it
+#              went down, so the end of that outage is sent too, or they never learn it ended.
 #
 # The status comes from NOTIFY_STATUS when the caller sets it, else from the
 # words of the message (the case block below). A caller that knows better says
@@ -46,8 +48,8 @@
 #   NOTIFY_QUIET    comma list of statuses that are logged only
 #                   (default "recovered on its own,repaired automatically,for the record")
 #   NOTIFY_URGENT   comma list of statuses that are sent at once
-#                   (default "still down, needs you|self-repair is down, needs you", '|' separated)
-#   NOTIFY_DEDUP_SECONDS  card class, hermes-send: same first line at most once
+#                   (default "still down, needs you|self-repair is down, needs you|self-repair is back up", '|' separated)
+#   NOTIFY_DEDUP_SECONDS  card class, hermes-send: the same message (digits ignored) at most once
 #                   in this window (default 86400; 0 disables)
 #   NOTIFY_TOPIC    mc-notify card lane: one open card per topic per day
 #                   (default hermes-watchdog)
@@ -74,7 +76,7 @@ set -uo pipefail
 
 NOTIFY_SENDER="${NOTIFY_SENDER:-auto}"
 NOTIFY_QUIET="${NOTIFY_QUIET:-recovered on its own,repaired automatically,for the record}"
-NOTIFY_URGENT="${NOTIFY_URGENT:-still down, needs you|self-repair is down, needs you}"
+NOTIFY_URGENT="${NOTIFY_URGENT:-still down, needs you|self-repair is down, needs you|self-repair is back up}"
 NOTIFY_DEDUP_SECONDS="${NOTIFY_DEDUP_SECONDS:-86400}"
 NOTIFY_TOPIC="${NOTIFY_TOPIC:-hermes-watchdog}"
 GODSPEED_NOTIFY="${GODSPEED_NOTIFY:-/usr/local/bin/mc-notify}"
@@ -115,21 +117,47 @@ if [ $# -gt 0 ]; then body="$*"; else body="$(cat)"; fi
 [ -n "$body" ] || { echo "notify: empty message" >&2; exit 30; }
 
 # Never let a secret ride along in an alert.
-body="$(printf '%s' "$body" | sed -E 's/(sk-|eyJ|ghp_|xox[a-z]-)[A-Za-z0-9._-]{8,}/\1[redacted]/g')"
+# Token shapes (added 2026-12-09; the old list caught only sk-, eyJ, ghp_, xox?-): sk-/eyJ/GitHub (ghp_ gho_ ghu_ ghs_ ghr_ github_pat_)/GitLab glpat-/Slack xox?- xapp-, AWS AKIA keys, Telegram bot tokens (<digits>:<30+ chars>, which sit inside https://api.telegram.org/bot<token>/ URLs that httpx logs at INFO) and Discord bot tokens (three dot-separated parts). The same line is in notify.sh, selftest.sh and run-prompt.sh on purpose, so the install layout stays one file each; tests/test-notify.sh checks they are identical.
+redact() { sed -E 's/((sk-|eyJ|gh[opusr]_|github_pat_|glpat-|xapp-|xox[a-z]-)[A-Za-z0-9._-]{8,}|AKIA[0-9A-Z]{16}|[0-9]{6,12}:[A-Za-z0-9_-]{30,}|[A-Za-z0-9_-]{23,28}\.[A-Za-z0-9_-]{6,7}\.[A-Za-z0-9_-]{27,})/[redacted]/g'; }
+body="$(printf '%s' "$body" | redact)"
 
 # --- How it ended: the status decides the class -------------------------------
 status="${NOTIFY_STATUS:-}"
 if [ -z "$status" ]; then
+  lc="$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')"
+  # Order matters, first match wins. Bare upper-case DOWN pages; lower-case "down" does
+  # not (shutdown, download, countdown, breakdown), only the phrases below do.
   case "$body" in
     *"SELF-HEALING IS DOWN"*)                        status="self-repair is down, needs you" ;;
-    *DOWN*|*"still unreachable"*|*"stayed down"*)    status="still down, needs you" ;;
-    *"needs the operator"*|*incident*|*Incident*)    status="needs a person" ;;
-    *hiccup*)                                        status="repaired automatically" ;;
-    *recovered*|*repaired*|*"answers again"*|*resolved*|*"back within"*) status="recovered on its own" ;;
-    *"daily summary"*|*"Daily summary"*)             status="for the record" ;;
-    *LOW*|*WARN*|*low*|*spike*|*SPIKE*)              status="warning, not broken yet" ;;
-    *)                                               status="alert" ;;
+    *DOWN*)                                          status="still down, needs you" ;;
   esac
+  # Added 2026-12-09: the operator writes "still down" in lower case, which used to land
+  # as a card at best.
+  if [ -z "$status" ]; then
+    case "$lc" in
+      *"still down"*|*"stays down"*|*"stayed down"*|*"still unreachable"*|*"is down"|*"is down"[!a-z]*) status="still down, needs you" ;;
+    esac
+  fi
+  if [ -z "$status" ]; then
+    case "$body" in
+      *"needs the operator"*|*incident*|*Incident*)    status="needs a person" ;;
+      *hiccup*)                                        status="repaired automatically" ;;
+      *recovered*|*repaired*|*"answers again"*|*resolved*|*"back within"*) status="recovered on its own" ;;
+      *"daily summary"*|*"Daily summary"*)             status="for the record" ;;
+      *LOW*|*WARN*|*low*|*spike*|*SPIKE*)              status="warning, not broken yet" ;;
+      *)                                               status="alert" ;;
+    esac
+    # Failure veto (added 2026-12-09): "restart did not help, not recovered", "could not be
+    # repaired" and "unresolved" all contain a success word, and used to be kept quiet and
+    # sent nowhere. A clear negation of success never stays quiet.
+    case "$status" in
+      "recovered on its own"|"repaired automatically"|"for the record")
+        case "$lc" in
+          *"not recovered"*|*"not repaired"*|*"not resolved"*|*unresolved*|*"could not"*|*"couldn't"*|*cannot*|*"unable to"*|*"did not recover"*|*"didn't recover"*|*"did not help"*|*"still broken"*|*"still failing"*)
+            status="needs a person" ;;
+        esac ;;
+    esac
+  fi
 fi
 in_list() { # in_list <status> <list> <separator>
   local s="$1" list="$2" sep="$3" item
@@ -206,11 +234,17 @@ if [ "$class" = "card" ] && [ "$sender" = "mc-notify" ]; then
   class=urgent
 fi
 if [ "$class" = "card" ] && [ "$NOTIFY_DEDUP_SECONDS" -gt 0 ] 2>/dev/null; then
-  key="$(printf '%s|%s' "$status" "$(printf '%s' "$body" | head -1)" | cksum | cut -d' ' -f1)"
+  # Keyed on the whole body with digits removed and whitespace collapsed, so a changing
+  # timestamp, PID or count does not defeat it. Until 2026-12-09 the key was the first line,
+  # and the runbook's alert format makes that one of a few fixed headers: after one card,
+  # every different card was dropped for a day on any host without mc-notify.
+  norm="$(printf '%s' "$body" | tr -d '0-9' | tr -s '[:space:]' ' ')"
+  key="$(printf '%s|%s' "$status" "$norm" | cksum | cut -d' ' -f1)"
+  find "$STATE_DIR" -maxdepth 1 -name "dedup-*" -mmin +$((NOTIFY_DEDUP_SECONDS / 60 + 1)) -delete 2>/dev/null || true  # stale stamps, so the state does not grow without bound
   stamp="$STATE_DIR/dedup-$key"
   now="$(date +%s)"; last="$(cat "$stamp" 2>/dev/null || echo 0)"
   if [ $((now - last)) -lt "$NOTIFY_DEDUP_SECONDS" ]; then
-    log "not repeated ($status, same first line $(( (now - last) / 60 ))m ago): $(head120 "$body")"
+    log "not repeated ($status, same message $(((now - last) / 60 ))m ago): $(head120 "$body")"
     exit 0
   fi
   printf '%s' "$now" > "$stamp" 2>/dev/null || true
